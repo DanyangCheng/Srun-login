@@ -27,7 +27,11 @@ pip install -r requirements.txt
 ### 命令行模式
 
 ```bash
+# 单次检测（先做 204 外网连通性检测，断网时自动重连）
 python login.py --username=学号 --passwd=密码
+
+# 守护模式（每 30 秒用 204 检测一次，断网自动重连，失败指数退避）
+python login.py --username=学号 --passwd=密码 --watch --interval=30
 ```
 
 默认认证地址为 `https://newauth.wzu.edu.cn`（即使传入旧地址 `http://192.168.16.66/` 也会自动跟随 BRAS 跳转）；`--ip` 和 `--ac_id` 会自动从网关获取，多产品账号可通过 `--product_id` 指定产品；也支持环境变量 `SRUN_USERNAME`、`SRUN_PASSWORD`、`SRUN_HOST`、`SRUN_PRODUCT_ID`。
@@ -63,6 +67,10 @@ bash login.sh
 | `--force` | 即使已在线也强制重新发起登录请求 |
 | `--use_proxy` | 允许走系统/环境变量代理（默认直连网关） |
 | `--insecure` | 忽略 HTTPS 证书校验 |
+| `--skip_204` | 跳过 204 外网连通性检测，仅通过 `rad_user_info` 判断 |
+| `--probe_timeout` | 单个 204 探测点超时时间（秒，默认 `3.0`） |
+| `--watch` | 开启守护模式，持续用 204 检测并在断线时自动重连 |
+| `--interval` | 守护模式检测间隔（秒，默认 `30`） |
 
 ## 项目结构
 

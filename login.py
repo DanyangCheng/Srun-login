@@ -18,6 +18,59 @@ DEFAULT_PORTAL_URL = "https://newauth.wzu.edu.cn"
 DEFAULT_AC_ID = "11"
 DEFAULT_TIMEOUT = 10
 HIDDEN_PRODUCT_IDS = {"14", "21"}
+PROBE_204_URLS = (
+    "http://connect.rom.miui.com/generate_204",
+    "http://connectivitycheck.platform.hicloud.com/generate_204",
+    "http://edge-http.microsoft.com/captiveportal/generate_204",
+)
+
+
+def log_msg(message: str) -> None:
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{ts}] {message}", flush=True)
+
+
+def check_internet_204(
+    timeout: float = 3.0, use_proxy: bool = False
+) -> Tuple[bool, str, Optional[str]]:
+    """
+    通过多个 HTTP 204 探测点检测外网连通性：
+    - 任意探测点返回 HTTP 204 -> (True, 详情, None)
+    - 收到 302/200（BRAS 认证劫持）-> (False, 详情, 提取到的跳转 URL 或 None)
+    - 全部超时/连接异常 -> (False, 错误详情, None)
+    """
+    probe_session = requests.Session()
+    probe_session.trust_env = use_proxy
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
+
+    last_err = ""
+    for url in PROBE_204_URLS:
+        try:
+            resp = probe_session.get(
+                url, headers=headers, timeout=timeout, allow_redirects=False
+            )
+            if resp.status_code == 204:
+                return True, f"204 OK ({url})", None
+            if resp.status_code in (200, 301, 302, 303, 307, 308):
+                redirect_url = resp.headers.get("Location") or _extract_next_redirect(
+                    resp.text, url
+                )
+                return (
+                    False,
+                    f"检测到网关劫持 (HTTP {resp.status_code}, {url})",
+                    redirect_url,
+                )
+            last_err = f"HTTP {resp.status_code} ({url})"
+        except requests.RequestException as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+
+    return False, f"所有 204 探测点均失败: {last_err}", None
 
 
 def normalize_portal_url(raw_host: str) -> Tuple[str, str, str]:
@@ -454,35 +507,55 @@ def submit_login(
     return parse_response_data(resp, "srun_portal", jsonp=True)
 
 
-def main(args) -> int:
-    raw_host = (args.login_host or "").strip()
-    if not raw_host:
-        raw_host = (
-            input(f"Please enter login host (default {DEFAULT_PORTAL_URL}): ").strip()
-            or DEFAULT_PORTAL_URL
+def run_once(
+    args,
+    base_url: str,
+    url_ac_id: str,
+    url_ip: str,
+    username: str = "",
+    passwd: str = "",
+) -> int:
+    use_proxy = bool(getattr(args, "use_proxy", False))
+    probe_timeout = float(getattr(args, "probe_timeout", 3.0))
+    skip_204 = bool(getattr(args, "skip_204", False))
+
+    probe_redirect_url = None
+    if not args.force and not skip_204:
+        is_online, detail, probe_redirect_url = check_internet_204(
+            timeout=probe_timeout, use_proxy=use_proxy
         )
-    base_url, url_ac_id, url_ip = normalize_portal_url(raw_host)
-    if not base_url:
-        raise RuntimeError(f"无法解析登录网关地址: {raw_host!r}")
+        if is_online:
+            log_msg(f"当前网络连通正常 ({detail})，无需重新登录。如需强制重登请加 --force。")
+            return 0
+        log_msg(f"外网连通性检测未通过 ({detail})，开始尝试认证登录...")
+
+    if probe_redirect_url:
+        redir_base, redir_ac_id, redir_ip = normalize_portal_url(probe_redirect_url)
+        if redir_base:
+            base_url = redir_base
+        if redir_ac_id and not url_ac_id:
+            url_ac_id = redir_ac_id
+        if redir_ip and not url_ip:
+            url_ip = redir_ip
 
     session = requests.Session()
-    session.trust_env = bool(getattr(args, "use_proxy", False))
+    session.trust_env = use_proxy
     session.verify = not bool(getattr(args, "insecure", False))
 
     headers = build_headers(base_url)
     portal_cfg = fetch_portal_config(session, base_url, headers)
     if portal_cfg.get("base_url") and portal_cfg["base_url"] != base_url:
-        print(f"检测到网关跳转，自动切换认证地址: {base_url} -> {portal_cfg['base_url']}")
+        log_msg(f"检测到网关跳转，自动切换认证地址: {base_url} -> {portal_cfg['base_url']}")
         base_url = portal_cfg["base_url"]
         headers = build_headers(base_url)
 
     ac_id = (args.ac_id or portal_cfg.get("acid") or url_ac_id or DEFAULT_AC_ID).strip()
     ip = (args.ip or portal_cfg.get("ip") or url_ip or "").strip()
 
-    if not args.force:
+    if not args.force and skip_204:
         online_info = check_online(session, base_url, headers, ip)
         if online_info:
-            print(
+            log_msg(
                 f"当前已在线，无需重复登录 (账号: {online_info.get('user_name', '-')}, "
                 f"IP: {online_info.get('online_ip', ip or '-')}, "
                 f"产品: {online_info.get('products_name', '-')})。"
@@ -490,8 +563,8 @@ def main(args) -> int:
             )
             return 0
 
-    username = (args.username or "").strip()
-    passwd = args.passwd or ""
+    username = (username or args.username or "").strip()
+    passwd = passwd or args.passwd or ""
     if not username:
         username = input("Please enter your username: ").strip()
     if not passwd:
@@ -533,7 +606,7 @@ def main(args) -> int:
     )
 
     if result.get("error") == "vcode_error":
-        print("服务端提示验证码错误或需要验证码，正在刷新验证码重试...")
+        log_msg("服务端提示验证码错误或需要验证码，正在刷新验证码重试...")
         captcha_id, captcha_val = fetch_and_prompt_captcha(
             session, base_url, headers, args.captcha_file
         )
@@ -552,18 +625,91 @@ def main(args) -> int:
         )
 
     if result.get("error") == "ok" or result.get("res") == "ok":
-        print(
+        log_msg(
             f"登录成功: {result.get('suc_msg') or result.get('error_msg') or 'ok'} "
             f"(账号: {username}, IP: {result.get('online_ip') or ip}, ac_id: {ac_id})"
         )
         return 0
 
-    print(
+    log_msg(
         f"登录失败: error={result.get('error')}, ecode={result.get('ecode')}, "
         f"error_msg={result.get('error_msg')}, ploy_msg={result.get('ploy_msg')}"
     )
     print(json.dumps(result, ensure_ascii=False))
     return 1
+
+
+def watch_loop(args, base_url: str, url_ac_id: str, url_ip: str) -> int:
+    username = (args.username or "").strip()
+    passwd = args.passwd or ""
+    if not username:
+        username = input("Please enter your username: ").strip()
+    if not passwd:
+        passwd = input("Please input your password: ")
+
+    interval = max(5, int(getattr(args, "interval", 30)))
+    use_proxy = bool(getattr(args, "use_proxy", False))
+    probe_timeout = float(getattr(args, "probe_timeout", 3.0))
+
+    log_msg(f"已启动 204 断网监测守护模式（检测间隔: {interval}s，按 Ctrl+C 退出）")
+    consecutive_failures = 0
+    was_online: Optional[bool] = None
+
+    while True:
+        try:
+            is_online, detail, _ = check_internet_204(
+                timeout=probe_timeout, use_proxy=use_proxy
+            )
+            if is_online:
+                if was_online is not True:
+                    log_msg(f"网络在线 ({detail})")
+                was_online = True
+                consecutive_failures = 0
+                time.sleep(interval)
+                continue
+
+            was_online = False
+            log_msg(f"检测到断网 ({detail})，尝试自动重连...")
+            try:
+                code = run_once(
+                    args,
+                    base_url=base_url,
+                    url_ac_id=url_ac_id,
+                    url_ip=url_ip,
+                    username=username,
+                    passwd=passwd,
+                )
+            except Exception as exc:
+                log_msg(f"重连过程出错: {exc}")
+                code = 1
+
+            if code == 0:
+                consecutive_failures = 0
+                time.sleep(interval)
+            else:
+                consecutive_failures += 1
+                backoff = min(max(interval, 30) * (2 ** (consecutive_failures - 1)), 300)
+                log_msg(f"重连失败（连续第 {consecutive_failures} 次），{backoff}s 后重试...")
+                time.sleep(backoff)
+        except KeyboardInterrupt:
+            log_msg("收到退出信号，守护模式已停止。")
+            return 0
+
+
+def main(args) -> int:
+    raw_host = (args.login_host or "").strip()
+    if not raw_host:
+        raw_host = (
+            input(f"Please enter login host (default {DEFAULT_PORTAL_URL}): ").strip()
+            or DEFAULT_PORTAL_URL
+        )
+    base_url, url_ac_id, url_ip = normalize_portal_url(raw_host)
+    if not base_url:
+        raise RuntimeError(f"无法解析登录网关地址: {raw_host!r}")
+
+    if getattr(args, "watch", False):
+        return watch_loop(args, base_url, url_ac_id, url_ip)
+    return run_once(args, base_url, url_ac_id, url_ip)
 
 
 if __name__ == "__main__":

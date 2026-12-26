@@ -66,5 +66,27 @@ def parse_args():
         action="store_true",
         help="忽略 HTTPS 证书校验（仅在使用自签名证书或 IP 直连 HTTPS 时需要）",
     )
+    parser.add_argument(
+        "--skip_204",
+        action="store_true",
+        help="跳过 204 外网连通性检测，仅通过网关 rad_user_info 判断在线状态",
+    )
+    parser.add_argument(
+        "--probe_timeout",
+        type=float,
+        default=3.0,
+        help="单个 204 探测地址的超时时间（秒，默认: 3.0）",
+    )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="开启守护模式，持续使用 204 检测网络并在断线时自动重连",
+    )
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=30,
+        help="守护模式下的检测间隔（秒，默认: 30）",
+    )
     return parser.parse_args()
 
