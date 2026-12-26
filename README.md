@@ -27,8 +27,10 @@ pip install -r requirements.txt
 ### 命令行模式
 
 ```bash
-python login.py --username=学号 --passwd=密码 --login_host=网关IP --ip=局域网IP地址
+python login.py --username=学号 --passwd=密码
 ```
+
+默认认证地址为 `https://newauth.wzu.edu.cn`（即使传入旧地址 `http://192.168.16.66/` 也会自动跟随 BRAS 跳转）；`--ip` 和 `--ac_id` 会自动从网关获取，多产品账号可通过 `--product_id` 指定产品；也支持环境变量 `SRUN_USERNAME`、`SRUN_PASSWORD`、`SRUN_HOST`、`SRUN_PRODUCT_ID`。
 
 ### 交互模式
 
@@ -50,9 +52,17 @@ bash login.sh
 
 | 参数 | 说明 |
 |------|------|
-| `--username` | 校园网账号（学号） |
-| `--passwd` | 校园网密码 |
-| `--login_host` | 登录网关地址（在浏览器登录页面查看地址栏获取） |
+| `--username` | 校园网账号（学号，也支持环境变量 `SRUN_USERNAME`） |
+| `--passwd` | 校园网密码（也支持环境变量 `SRUN_PASSWORD`） |
+| `--login_host` | 认证入口地址（默认 `https://newauth.wzu.edu.cn`，也支持环境变量 `SRUN_HOST`） |
+| `--ip` | 本机局域网 IP（可选，留空自动获取） |
+| `--ac_id` | 认证 AC ID（可选，留空自动从页面获取，默认回退 `11`） |
+| `--product_id` | 指定网络产品 ID（可选，也支持环境变量 `SRUN_PRODUCT_ID`） |
+| `--skip_product_precheck` | 跳过登录前产品预检与排序步骤 |
+| `--captcha_file` | 触发图形验证码时保存图片的路径（默认 `captcha.png`） |
+| `--force` | 即使已在线也强制重新发起登录请求 |
+| `--use_proxy` | 允许走系统/环境变量代理（默认直连网关） |
+| `--insecure` | 忽略 HTTPS 证书校验 |
 
 ## 项目结构
 
@@ -70,11 +80,12 @@ bash login.sh
 
 ## 认证流程
 
-1. 向 `/cgi-bin/get_challenge` 请求获取 challenge token
-2. 对密码和 token 进行 HMAC-MD5 哈希
-3. 使用 XXTEA 加密用户信息 (用户名、密码、IP 等)，并以自定义 Base64 编码
-4. 计算 SHA-1 校验和
-5. 将加密后的信息提交至 `/cgi-bin/srun_portal` 完成登录
+1. 访问认证入口（默认 `https://newauth.wzu.edu.cn`，支持自动跟随 BRAS `location.href` 和 `meta refresh` 跳转），解析 `base_url`、`ac_id` 和本机 IP，并调用 `/cgi-bin/rad_user_info` 检查是否已在线
+2. 调用 `POST /v1/precheck_account` 获取账号可用产品列表（自动过滤隐藏产品 `14`、`21`），并通过 `GET /v1/srun_portal_proxy?uri=/api/v1/product/sort` 提交所选产品
+3. 向 `/cgi-bin/get_challenge` 请求获取 challenge token（并自动补全 `client_ip`）
+4. 调用 `/v2/srun_portal_captcha_image_info` 检查是否需要图形验证码；若需要则通过 `/v2/srun_portal_captcha_image` 保存验证码图片并提示人工输入
+5. 对密码和 token 进行 HMAC-MD5 哈希，使用 XXTEA + 自定义 Base64 加密用户信息并计算 SHA-1 校验和
+6. 携带参数提交至 `/cgi-bin/srun_portal` 完成登录并解析响应结果
 
 ## 注意事项
 
